@@ -8,7 +8,9 @@ Starts the proxy on a free local port and checks, without needing Internet acces
 * plain HTTP forwarding,
 * error handling (unknown path, unresolvable host).
 
-Pass ``--online`` to also fetch https://store.steampowered.com/ through the proxy.
+Pass ``--online`` to also fetch https://store.steampowered.com/ through the proxy, once
+normally and once with the engine's system DNS "poisoned" to return ``127.0.0.1`` for
+Steam (like the default FPT router DNS), which must be bypassed via DNS-over-HTTPS.
 
 Usage::
 
@@ -24,11 +26,12 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.request
 from pathlib import Path
-from typing import Callable, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 ROOT = Path(__file__).resolve().parent.parent
 IS_WINDOWS = os.name == "nt"
@@ -37,6 +40,26 @@ IS_WINDOWS = os.name == "nt"
 SPLIT_OFFSET = 2
 SPLIT_DELAY_S = 0.3
 FAKE_CLIENT_HELLO = b"\x16\x03\x01" + bytes(range(256)) * 2
+
+STEAM_HOST = "store.steampowered.com"
+
+# Runs python/dpi_proxy.py with socket.getaddrinfo answering 127.0.0.1 for the hosts
+# in $SMOKE_POISON_HOSTS, mimicking a sinkholing ISP resolver.
+POISONED_PYTHON_LAUNCHER = """
+import os, runpy, socket, sys
+poison = set(os.environ["SMOKE_POISON_HOSTS"].split(","))
+real_getaddrinfo = socket.getaddrinfo
+def fake_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
+    name = host.decode() if isinstance(host, bytes) else host
+    if name in poison:
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port or 0))]
+    return real_getaddrinfo(host, port, family, type, proto, flags)
+socket.getaddrinfo = fake_getaddrinfo
+script = sys.argv[1]
+sys.argv = sys.argv[1:]
+sys.path.insert(0, os.path.dirname(script))
+runpy.run_path(script, run_name="__main__")
+"""
 
 
 # --------------------------------------------------------------------------- helpers
@@ -129,7 +152,7 @@ class HelloHandler(http.server.BaseHTTPRequestHandler):
 # --------------------------------------------------------------------------- engine
 
 
-def engine_command(engine: str, port: int) -> List[str]:
+def engine_command(engine: str, port: int, poisoned: bool = False) -> List[str]:
     args = [
         "--port",
         str(port),
@@ -142,7 +165,10 @@ def engine_command(engine: str, port: int) -> List[str]:
         "-v",
     ]
     if engine == "python":
-        return [sys.executable, str(ROOT / "python" / "dpi_proxy.py"), *args]
+        script = str(ROOT / "python" / "dpi_proxy.py")
+        if poisoned:
+            return [sys.executable, "-c", POISONED_PYTHON_LAUNCHER, script, *args]
+        return [sys.executable, script, *args]
 
     script = str(ROOT / "kotlin" / "dpi_proxy.main.kts")
     kotlin = shutil.which("kotlin")
@@ -154,8 +180,24 @@ def engine_command(engine: str, port: int) -> List[str]:
     sys.exit("[ERR] Neither 'kotlin' nor 'kotlinc' found on PATH.")
 
 
-def start_engine(cmd: List[str]) -> subprocess.Popen:
-    kwargs = {}
+def poisoned_env(engine: str, workdir: Path) -> Dict[str, str]:
+    """Env making the engine's system resolver return 127.0.0.1 for Steam."""
+    env = dict(os.environ)
+    if engine == "python":
+        env["SMOKE_POISON_HOSTS"] = STEAM_HOST
+    else:
+        # JDK 9+: resolve names from this file only (unknown names fail to resolve).
+        hosts = workdir / "hosts"
+        hosts.write_text(f"127.0.0.1 {STEAM_HOST}\n", encoding="ascii")
+        java_opts = f"-Djdk.net.hosts.file={hosts}"
+        env["JAVA_OPTS"] = f"{env.get('JAVA_OPTS', '')} {java_opts}".strip()
+    return env
+
+
+def start_engine(
+    cmd: List[str], env: Optional[Dict[str, str]] = None
+) -> subprocess.Popen:
+    kwargs = {"env": env}
     if IS_WINDOWS:
         kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
     else:
@@ -296,7 +338,7 @@ def check_online_steam(port: int) -> None:
         urllib.request.ProxyHandler({"http": proxy, "https": proxy})
     )
     req = urllib.request.Request(
-        "https://store.steampowered.com/", headers={"User-Agent": "smoke-test"}
+        f"https://{STEAM_HOST}/", headers={"User-Agent": "smoke-test"}
     )
     with opener.open(req, timeout=20) as resp:
         assert resp.status == 200, resp.status
@@ -330,6 +372,25 @@ def run_checks(port: int, online: bool) -> int:
     return failures
 
 
+def run_poisoned_dns_check(engine: str, startup_timeout: float) -> int:
+    """Start a second engine whose system DNS sinkholes Steam; it must use DoH."""
+    name = f"Online: {STEAM_HOST} with poisoned system DNS (DoH fallback)"
+    port = free_port()
+    with tempfile.TemporaryDirectory() as tmp:
+        cmd = engine_command(engine, port, poisoned=True)
+        proc = start_engine(cmd, poisoned_env(engine, Path(tmp)))
+        try:
+            wait_for_port(proc, port, startup_timeout)
+            check_online_steam(port)
+            print(f"[PASS] {name}", flush=True)
+            return 0
+        except Exception as exc:  # noqa: BLE001
+            print(f"[FAIL] {name}: {type(exc).__name__}: {exc}", flush=True)
+            return 1
+        finally:
+            stop_engine(proc)
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--engine", choices=("python", "kotlin"), default="python")
@@ -351,6 +412,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         failures = run_checks(port, opts.online)
     finally:
         stop_engine(proc)
+
+    if opts.online:
+        failures += run_poisoned_dns_check(opts.engine, opts.startup_timeout)
 
     status = "OK" if failures == 0 else f"{failures} check(s) failed"
     print(f"[{'OK' if failures == 0 else 'ERR'}] {opts.engine}: {status}")

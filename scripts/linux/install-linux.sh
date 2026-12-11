@@ -25,6 +25,9 @@ if [[ "$ENGINE" == "python" ]]; then
   [[ -z "$PY_BIN" ]] && { echo "[ERR] python3 not found." >&2; exit 1; }
   EXEC_START="\"$PY_BIN\" \"$ROOT_DIR/python/dpi_proxy.py\" --port $PORT --domains \"$DOMAINS_FILE\"$EXTRA_ARGS"
 elif [[ "$ENGINE" == "kotlin" ]]; then
+  # kotlin-main-kts caches compiled scripts and does not notice changes in
+  # @file:Import-ed files: clear it so an updated checkout is recompiled.
+  rm -rf "${XDG_CACHE_HOME:-$HOME/.cache}/main.kts.compiled.cache" "${TMPDIR:-/tmp}/main.kts.compiled.cache"
   KT_BIN="$(command -v kotlin || command -v kotlinc || true)"
   [[ -z "$KT_BIN" ]] && { echo "[ERR] kotlin / kotlinc not found." >&2; exit 1; }
   if [[ "$(basename "$KT_BIN")" == "kotlinc" ]]; then

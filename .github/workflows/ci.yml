@@ -65,7 +65,8 @@ jobs:
           chmod +x "$RUNNER_TEMP"/kotlinc/bin/* || true
           echo "$RUNNER_TEMP/kotlinc/bin" >> "$GITHUB_PATH"
       - name: Run smoke test
-        run: python tests/smoke_test.py --engine ${{ matrix.engine }}
+        # --online also checks the DoH fallback with a sinkholed system DNS.
+        run: python tests/smoke_test.py --engine ${{ matrix.engine }} --online
 
   install:
     name: Installer (${{ matrix.os }}, ${{ matrix.engine }})

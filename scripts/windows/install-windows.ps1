@@ -44,6 +44,14 @@ if ($Engine -eq "python") {
         $ArgString = "`"$PyScript`" --port $Port --domains `"$DomainsFile`"$ExtraArgs"
     }
 } else {
+    # kotlin-main-kts caches compiled scripts and does not notice changes in
+    # @file:Import-ed files: clear it so an updated checkout is recompiled.
+    foreach ($CacheRoot in @($env:LOCALAPPDATA, $env:TEMP)) {
+        if ($CacheRoot) {
+            Remove-Item (Join-Path $CacheRoot "main.kts.compiled.cache") -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+
     $Kotlinc = Get-Command kotlinc.bat -ErrorAction SilentlyContinue
 
     if (-not $Kotlinc) { $Kotlinc = Get-Command kotlinc -ErrorAction SilentlyContinue }

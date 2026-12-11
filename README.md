@@ -1,20 +1,23 @@
 # Steam DPI Bypass
 
-**Local, system-wide SNI-DPI bypass for Steam: no VPN, no admin rights, no kernel driver.**
-
 ![Python](https://img.shields.io/badge/Python-3.8%2B-3776AB?logo=python&logoColor=white)
 ![Kotlin](https://img.shields.io/badge/Kotlin-Script-7F52FF?logo=kotlin&logoColor=white)
 ![Dependencies](https://img.shields.io/badge/dependencies-none-brightgreen)
 ![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)
 
-> [!NOTE]
-> **Verified on FPT Telecom (Vietnam):** `https://store.steampowered.com/` and
-> `https://steamcommunity.com/` return `HTTP/1.1 200 OK` without a VPN or kernel drivers.
+**Local, system-wide SNI-DPI bypass for Steam: no VPN, no admin rights, no kernel driver.**
 
 A lightweight, zero-dependency local **HTTP/HTTPS `CONNECT` proxy + PAC server**, available in
 both **Python** and **Kotlin Script (`.main.kts`)**. It defeats SNI-based Deep Packet Inspection
 by splitting the first `TLS ClientHello` into two TCP segments (`2 bytes` + the rest, with
-`TCP_NODELAY`).
+`TCP_NODELAY`). When the ISP's DNS sinkholes Steam domains, it resolves them over
+DNS-over-HTTPS instead. A PAC file routes only Steam domains through it; everything else stays
+direct.
+
+> [!NOTE]
+> **Verified on FPT Telecom (Vietnam):** `https://store.steampowered.com/` and
+> `https://steamcommunity.com/` return `HTTP/1.1 200 OK` without a VPN or kernel drivers, and
+> with the router's default DNS: **no need to change your DNS servers.**
 
 ## Table of Contents
 
@@ -173,6 +176,12 @@ kotlinc -script kotlin/dpi_proxy.main.kts
 > With `kotlinc -script`, pass options after `--`:
 > `kotlinc -script kotlin/dpi_proxy.main.kts -- --port 8899 -v`
 
+> [!WARNING]
+> Kotlin caches compiled scripts and does not notice changes in imported `.main.kts` files. After
+> updating this repository, **re-run the installer** (it clears the cache), or delete
+> `main.kts.compiled.cache` (`%LOCALAPPDATA%` on Windows, `~/Library/Caches` on macOS,
+> `~/.cache` on Linux) before running the script by hand.
+
 ## CLI Options
 
 | Option            | Default                              | Description                                 |
@@ -203,26 +212,28 @@ If the file is missing or empty, a built-in list of Steam/Valve/Akamai domains i
 
 ### Why Steam Is Blocked on FPT
 
-#### 1. IPv6 DNS sinkhole
+#### 1. DNS sinkhole
 
-Some ISP/default DNS resolvers return `::1` (loopback) for `AAAA` queries on Steam domains, so
-clients that prefer IPv6 fail immediately with `Connection refused`.
+The default DNS on FPT routers (`192.168.1.1`) answers Steam domains with loopback addresses:
+`127.0.0.1` for `A` and `::1` for `AAAA`. Clients then try to connect to themselves and fail
+immediately with `Connection refused`. Public resolvers such as Cloudflare return the real CDN
+address.
 
 ```bash
-dig +short AAAA store.steampowered.com
-dig +short @1.1.1.1 AAAA store.steampowered.com
-dig +short A store.steampowered.com
+dig +short @192.168.1.1 A store.steampowered.com     # Windows: nslookup store.steampowered.com 192.168.1.1
+dig +short @192.168.1.1 AAAA store.steampowered.com
+dig +short @1.1.1.1 A store.steampowered.com
 ```
 
 ```text
-::1              # System/ISP DNS returns loopback ::1
-                 # Cloudflare 1.1.1.1 returns nothing (no AAAA)
-104.83.198.104   # Valid IPv4 from the CDN
+127.0.0.1        # Router/ISP DNS: sinkholed A record
+::1              # Router/ISP DNS: sinkholed AAAA record
+23.41.38.92      # Cloudflare 1.1.1.1: real Akamai CDN address
 ```
 
 #### 2. Stateless SNI DPI (`TCP RST`)
 
-Over IPv4 (Akamai CDN), the TCP handshake succeeds. The client then sends an unencrypted
+Even with the real address (e.g. after switching DNS to `1.1.1.1`), the TCP handshake succeeds. The client then sends an unencrypted
 `TLS ClientHello` containing the plaintext **Server Name Indication** (`store.steampowered.com`).
 The ISP's DPI inspects this first payload and injects a forged `TCP RST`
 (`Connection reset by peer`).
@@ -243,8 +254,11 @@ curl: (35) OpenSSL SSL_connect: Connection reset by peer in connection to store.
 
 ### How `dpi_proxy` Gets Around It
 
-1. **IPv4-first resolution.** Target hosts are resolved preferring `A` records, skipping loopback
-   sinkholes such as `::1` / `127.0.0.1`.
+1. **Sinkhole-aware DNS with DoH fallback.** The proxy (not the browser or Steam) resolves target
+   hosts, preferring IPv4 and ignoring sinkhole answers (`127.0.0.1`, `::1`, `0.0.0.0`). If the
+   system DNS returns nothing else, it asks Cloudflare/Google over **DNS-over-HTTPS**
+   (`https://1.1.1.1/dns-query`, `https://1.0.0.1/dns-query`, `https://8.8.8.8/resolve`),
+   addressed by IP so the poisoned resolver is never involved. Answers are cached for their TTL.
 2. **2-byte `ClientHello` split.** On HTTPS `CONNECT`, the proxy enables `TCP_NODELAY` and sends
    the first TLS record (`0x16`) as two segments: **2 bytes**, a **2 ms** pause (so the OS does
    not coalesce them), then the rest.

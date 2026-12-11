@@ -34,6 +34,9 @@ if [[ "$ENGINE" == "python" ]]; then
     <string>--domains</string>
     <string>$DOMAINS_FILE</string>"
 elif [[ "$ENGINE" == "kotlin" ]]; then
+  # kotlin-main-kts caches compiled scripts and does not notice changes in
+  # @file:Import-ed files: clear it so an updated checkout is recompiled.
+  rm -rf "$HOME/Library/Caches/main.kts.compiled.cache" "${TMPDIR:-/tmp}/main.kts.compiled.cache"
   KT_BIN="$(command -v kotlin || command -v kotlinc || true)"
   [[ -z "$KT_BIN" ]] && { echo "[ERR] kotlin / kotlinc not found." >&2; exit 1; }
   if [[ "$(basename "$KT_BIN")" == "kotlinc" ]]; then
