@@ -1,0 +1,202 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+env:
+  KOTLIN_VERSION: "2.1.0"
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.x"
+      - name: Install linters
+        run: pip install ruff shellcheck-py
+      - name: Ruff (format + lint)
+        run: |
+          ruff format --check python tests
+          ruff check --target-version py38 --select E,W,F,I,UP,B python tests
+      - name: ShellCheck
+        run: find scripts -name '*.sh' -print0 | xargs -0 shellcheck
+      - name: PowerShell syntax
+        shell: pwsh
+        run: |
+          $failed = $false
+          Get-ChildItem scripts -Recurse -Filter *.ps1 | ForEach-Object {
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$null, [ref]$errors) | Out-Null
+            if ($errors) { $failed = $true; $errors | ForEach-Object { Write-Error "$($_.Extent.File):$($_.Extent.StartLineNumber) $($_.Message)" } }
+          }
+          if ($failed) { exit 1 }
+
+  smoke:
+    name: Smoke (${{ matrix.os }}, ${{ matrix.engine }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        engine: [python, kotlin]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.x"
+      - uses: actions/setup-java@v5
+        if: matrix.engine == 'kotlin'
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Install Kotlin
+        if: matrix.engine == 'kotlin'
+        shell: bash
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/kotlin.zip" \
+            "https://github.com/JetBrains/kotlin/releases/download/v${KOTLIN_VERSION}/kotlin-compiler-${KOTLIN_VERSION}.zip"
+          # Windows runners have no `unzip` in Git Bash; Python is always there.
+          python -m zipfile -e "$RUNNER_TEMP/kotlin.zip" "$RUNNER_TEMP"
+          chmod +x "$RUNNER_TEMP"/kotlinc/bin/* || true
+          echo "$RUNNER_TEMP/kotlinc/bin" >> "$GITHUB_PATH"
+      - name: Run smoke test
+        run: python tests/smoke_test.py --engine ${{ matrix.engine }}
+
+  install:
+    name: Installer (${{ matrix.os }}, ${{ matrix.engine }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        engine: [python, kotlin]
+    env:
+      ENGINE: ${{ matrix.engine }}
+      PORT: "8899"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.x"
+      - uses: actions/setup-java@v5
+        if: matrix.engine == 'kotlin'
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Install Kotlin
+        if: matrix.engine == 'kotlin'
+        shell: bash
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/kotlin.zip" \
+            "https://github.com/JetBrains/kotlin/releases/download/v${KOTLIN_VERSION}/kotlin-compiler-${KOTLIN_VERSION}.zip"
+          # Windows runners have no `unzip` in Git Bash; Python is always there.
+          python -m zipfile -e "$RUNNER_TEMP/kotlin.zip" "$RUNNER_TEMP"
+          chmod +x "$RUNNER_TEMP"/kotlinc/bin/* || true
+          echo "$RUNNER_TEMP/kotlinc/bin" >> "$GITHUB_PATH"
+
+      # ---------------------------------------------------------------- Linux
+      - name: Install / verify / uninstall (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          UNIT="$HOME/.config/systemd/user/steam-dpi-bypass.service"
+
+          bash -x scripts/linux/install-linux.sh --engine "$ENGINE" --port "$PORT"
+          cat "$UNIT"
+
+          # Without a systemd user session the installer only writes the unit:
+          # start its ExecStart by hand in that case.
+          if ! systemctl --user is-active --quiet steam-dpi-bypass.service 2>/dev/null; then
+            echo "systemd user service not active, starting ExecStart manually"
+            eval "$(sed -n 's/^ExecStart=//p' "$UNIT") &"
+          fi
+
+          ok=0
+          for _ in $(seq 240); do
+            if curl -fsS -o /dev/null "http://127.0.0.1:$PORT/proxy.pac"; then ok=1; break; fi
+            sleep 1
+          done
+          if [[ $ok -ne 1 ]]; then
+            echo "::error::Proxy did not answer on port $PORT"
+            systemctl --user status steam-dpi-bypass.service --no-pager || true
+            journalctl --user -u steam-dpi-bypass.service --no-pager -n 50 || true
+            exit 1
+          fi
+          curl -fsSI "http://127.0.0.1:$PORT/proxy.pac"
+          curl -fsSI -m 20 --proxy "http://127.0.0.1:$PORT" https://example.com/ | head -5
+
+          bash scripts/linux/uninstall-linux.sh
+          test ! -f "$UNIT"
+          sleep 2
+          if curl -fsS -o /dev/null -m 2 "http://127.0.0.1:$PORT/proxy.pac"; then
+            echo "::error::Proxy still running after uninstall"
+            exit 1
+          fi
+
+      # ---------------------------------------------------------------- macOS
+      - name: Install / verify / uninstall (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          PLIST="$HOME/Library/LaunchAgents/com.local.steam-dpi-bypass.plist"
+
+          bash -x scripts/mac/install-macos.sh --engine "$ENGINE" --port "$PORT"
+          test -f "$PLIST"
+
+          ok=0
+          for _ in $(seq 240); do
+            if curl -fsS -o /dev/null "http://127.0.0.1:$PORT/proxy.pac"; then ok=1; break; fi
+            sleep 1
+          done
+          if [[ $ok -ne 1 ]]; then
+            echo "::error::Proxy started by launchd did not answer"
+            launchctl print "gui/$(id -u)/com.local.steam-dpi-bypass" || true
+            cat /tmp/steam-dpi-bypass.log /tmp/steam-dpi-bypass.err.log || true
+            exit 1
+          fi
+          curl -fsSI "http://127.0.0.1:$PORT/proxy.pac"
+          curl -fsSI -m 20 --proxy "http://127.0.0.1:$PORT" https://example.com/ | head -5
+
+          bash scripts/mac/uninstall-macos.sh
+          test ! -f "$PLIST"
+          sleep 2
+          if curl -fsS -o /dev/null -m 2 "http://127.0.0.1:$PORT/proxy.pac"; then
+            echo "::error::Proxy still running after uninstall"
+            exit 1
+          fi
+
+      # ---------------------------------------------------------------- Windows
+      - name: Install / verify / uninstall (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $RegPath = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings"
+          $PacUrl = "http://127.0.0.1:$env:PORT/proxy.pac"
+
+          .\scripts\windows\install-windows.ps1 -Engine $env:ENGINE -Port $env:PORT
+
+          if ((Get-ItemProperty $RegPath).AutoConfigURL -ne $PacUrl) { throw "AutoConfigURL not set" }
+          if (-not (Get-ScheduledTask -TaskName SteamDPIBypassProxy -ErrorAction SilentlyContinue)) { throw "Startup task missing" }
+
+          $ok = $false
+          for ($i = 0; $i -lt 240; $i++) {
+            try { Invoke-WebRequest $PacUrl -UseBasicParsing -TimeoutSec 2 | Out-Null; $ok = $true; break } catch { Start-Sleep 1 }
+          }
+          if (-not $ok) { throw "Proxy did not answer on $PacUrl" }
+          curl.exe -fsSI $PacUrl
+          curl.exe -fsSI -m 20 --proxy "http://127.0.0.1:$env:PORT" https://example.com/
+          if ($LASTEXITCODE -ne 0) { throw "HTTPS through proxy failed" }
+
+          .\scripts\windows\uninstall-windows.ps1
+          $ErrorActionPreference = "Stop"
+
+          if ((Get-ItemProperty $RegPath).PSObject.Properties.Name -contains "AutoConfigURL") { throw "AutoConfigURL still set" }
+          if (Get-ScheduledTask -TaskName SteamDPIBypassProxy -ErrorAction SilentlyContinue) { throw "Startup task still registered" }

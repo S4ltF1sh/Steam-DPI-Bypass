@@ -1,0 +1,9 @@
+# List of domains that go through DPI Bypass Proxy (one domain per line, match all subdomains)
+steampowered.com
+steamcommunity.com
+steamstatic.com
+steamcontent.com
+steam-api.com
+steamgames.com
+valvesoftware.com
+akamaihd.net
