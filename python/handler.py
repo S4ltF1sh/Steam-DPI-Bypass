@@ -108,22 +108,24 @@ async def handle_client(
     else:
         host, port = host_port, 80
 
+    remote_writer = None
     try:
         ip, port = await resolve_ipv4_first(loop, host, port)
         remote_reader, remote_writer = await asyncio.wait_for(
             asyncio.open_connection(ip, port), timeout=10.0
         )
+        rebuilt = f"{method} {path} HTTP/1.1\r\n".encode("latin-1") + b"\r\n".join(
+            lines[1:]
+        )
+        remote_writer.write(rebuilt)
+        await remote_writer.drain()
     except Exception:
+        if remote_writer is not None:
+            remote_writer.close()
         client_writer.write(b"HTTP/1.1 502 Bad Gateway\r\n\r\n")
         await client_writer.drain()
         client_writer.close()
         return
-
-    rebuilt = f"{method} {path} HTTP/1.1\r\n".encode("latin-1") + b"\r\n".join(
-        lines[1:]
-    )
-    remote_writer.write(rebuilt)
-    await remote_writer.drain()
 
     t1 = asyncio.create_task(pipe(client_reader, remote_writer))
     t2 = asyncio.create_task(pipe(remote_reader, client_writer))

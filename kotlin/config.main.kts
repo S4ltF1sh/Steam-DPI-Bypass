@@ -92,7 +92,7 @@ fun parseProxyArgs(args: Array<String>): ProxyConfig {
             "--port" -> if (i + 1 < args.size) port = args[++i].toIntOrNull() ?: 8899
             "--split-offset" -> if (i + 1 < args.size) splitOffset = args[++i].toIntOrNull() ?: 2
             "--split-delay" -> if (i + 1 < args.size) {
-                val sec = args[++i].toDoubleOrNull() ?: 0.002
+                val sec = args[++i].toDoubleOrNull() ?: 0.02
                 splitDelayMs = (sec * 1000.0).toLong().coerceAtLeast(0L)
             }
             "--domains" -> if (i + 1 < args.size) domainsPath = args[++i]
