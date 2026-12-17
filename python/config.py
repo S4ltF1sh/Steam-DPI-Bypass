@@ -11,6 +11,7 @@ DEFAULT_DOMAINS = [
     "steamcommunity.com",
     "steamstatic.com",
     "steamcontent.com",
+    "steamusercontent.com",
     "steam-api.com",
     "steamgames.com",
     "valvesoftware.com",
@@ -43,7 +44,7 @@ def load_domains(domains_file: str) -> List[str]:
     if not os.path.isfile(domains_file):
         return list(DEFAULT_DOMAINS)
     domains: List[str] = []
-    with open(domains_file, encoding="utf-8") as f:
+    with open(domains_file, "r", encoding="utf-8") as f:
         for line in f:
             line = line.strip().lower()
             if line and not line.startswith("#"):
@@ -88,41 +89,21 @@ function FindProxyForURL(url, host) {{
 def parse_args() -> ProxyConfig:
     """Parse CLI arguments into ProxyConfig."""
     parser = argparse.ArgumentParser(
-        description=(
-            "Local HTTP/HTTPS proxy + PAC server to bypass SNI-based DPI without a VPN."
-        )
+        description="Local HTTP/HTTPS proxy + PAC server to bypass SNI-based DPI without a VPN."
     )
-    parser.add_argument(
-        "--host", default="127.0.0.1", help="Bind address (default: 127.0.0.1)"
-    )
-    parser.add_argument(
-        "--port", type=int, default=8899, help="Bind port (default: 8899)"
-    )
-    parser.add_argument(
-        "--split-offset",
-        type=int,
-        default=2,
-        help="TLS ClientHello split byte offset (default: 2)",
-    )
-    parser.add_argument(
-        "--split-delay",
-        type=float,
-        default=0.002,
-        help="Delay in seconds between split segments (default: 0.002)",
-    )
-    parser.add_argument(
-        "--domains", default=default_domains_path(), help="Path to domains.txt for PAC"
-    )
+    parser.add_argument("--host", default="127.0.0.1", help="Bind address (default: 127.0.0.1)")
+    parser.add_argument("--port", type=int, default=8899, help="Bind port (default: 8899)")
+    parser.add_argument("--split-offset", type=int, default=2, help="TLS ClientHello split byte offset (default: 2)")
+    parser.add_argument("--split-delay", type=float, default=0.02, help="Delay in seconds between split segments (default: 0.02)")
+    parser.add_argument("--domains", default=default_domains_path(), help="Path to domains.txt for PAC")
     parser.add_argument(
         "--pac-all",
         action="store_true",
-        help=(
-            "Route all non-local traffic through proxy in PAC "
-            "(default: only domains in domains.txt)"
-        ),
+        help="Route all non-local traffic through proxy in PAC (default: only domains in domains.txt)",
     )
     parser.add_argument("-v", "--verbose", action="store_true", help="Log connections")
     args = parser.parse_args()
+    
     return ProxyConfig(
         host=args.host,
         port=args.port,

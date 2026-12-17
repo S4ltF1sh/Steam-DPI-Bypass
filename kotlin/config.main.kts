@@ -16,6 +16,7 @@ val defaultDomains = listOf(
     "steamcommunity.com",
     "steamstatic.com",
     "steamcontent.com",
+    "steamusercontent.com",
     "steam-api.com",
     "steamgames.com",
     "valvesoftware.com",
@@ -27,29 +28,20 @@ fun defaultDomainsPath(): String {
         File("domains.txt"),
         File("..", "domains.txt"),
     )
-
     return candidates.firstOrNull { it.isFile }?.canonicalPath ?: "domains.txt"
 }
 
 fun loadDomains(path: String): List<String> {
     val file = File(path)
-
     if (!file.isFile) return defaultDomains
-
-    val list = file
-        .readLines(StandardCharsets.UTF_8)
+    val list = file.readLines(StandardCharsets.UTF_8)
         .map { it.trim().lowercase() }
         .filter { it.isNotEmpty() && !it.startsWith("#") }
         .map { it.trimStart('.') }
-
-    return list.ifEmpty { defaultDomains }
+    return if (list.isNotEmpty()) list else defaultDomains
 }
 
-fun buildPacScript(
-    proxyAddr: String,
-    domains: List<String>,
-    pacAll: Boolean,
-): ByteArray {
+fun buildPacScript(proxyAddr: String, domains: List<String>, pacAll: Boolean): ByteArray {
     val pac = if (pacAll) {
         """
         function FindProxyForURL(url, host) {
@@ -81,7 +73,6 @@ fun buildPacScript(
         }
         """.trimIndent() + "\n"
     }
-
     return pac.toByteArray(StandardCharsets.UTF_8)
 }
 
@@ -89,23 +80,21 @@ fun parseProxyArgs(args: Array<String>): ProxyConfig {
     var host = "127.0.0.1"
     var port = 8899
     var splitOffset = 2
-    var splitDelayMs = 2L
+    var splitDelayMs = 20L
     var domainsPath = defaultDomainsPath()
     var pacAll = false
     var verbose = false
 
     var i = 0
-
     while (i < args.size) {
         when (args[i]) {
             "--host" -> if (i + 1 < args.size) host = args[++i]
             "--port" -> if (i + 1 < args.size) port = args[++i].toIntOrNull() ?: 8899
             "--split-offset" -> if (i + 1 < args.size) splitOffset = args[++i].toIntOrNull() ?: 2
-            "--split-delay" ->
-                if (i + 1 < args.size) {
-                    val sec = args[++i].toDoubleOrNull() ?: 0.002
-                    splitDelayMs = (sec * 1000.0).toLong().coerceAtLeast(0L)
-                }
+            "--split-delay" -> if (i + 1 < args.size) {
+                val sec = args[++i].toDoubleOrNull() ?: 0.002
+                splitDelayMs = (sec * 1000.0).toLong().coerceAtLeast(0L)
+            }
             "--domains" -> if (i + 1 < args.size) domainsPath = args[++i]
             "--pac-all" -> pacAll = true
             "-v", "--verbose" -> verbose = true
@@ -113,13 +102,5 @@ fun parseProxyArgs(args: Array<String>): ProxyConfig {
         i++
     }
 
-    return ProxyConfig(
-        host = host,
-        port = port,
-        splitOffset = splitOffset,
-        splitDelayMs = splitDelayMs,
-        domainsPath = domainsPath,
-        pacAll = pacAll,
-        verbose = verbose,
-    )
+    return ProxyConfig(host, port, splitOffset, splitDelayMs, domainsPath, pacAll, verbose)
 }
