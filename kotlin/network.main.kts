@@ -4,6 +4,7 @@ import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.Inet4Address
 import java.net.InetAddress
+import java.net.Socket
 import java.net.URI
 import java.net.URLEncoder
 import java.net.UnknownHostException
@@ -112,6 +113,7 @@ fun readHttpHeader(input: InputStream): ByteArray? {
 fun pipe(
     input: InputStream,
     output: OutputStream,
+    targetSocket: Socket,
     splitFirstTls: Boolean,
     splitOffset: Int,
     splitDelayMs: Long,
@@ -122,7 +124,7 @@ fun pipe(
         while (true) {
             val n = input.read(buf)
             if (n <= 0) break
-            if (firstChunk && splitFirstTls && n > splitOffset && buf[0] == 0x16.toByte()) {
+            if (firstChunk && splitFirstTls && splitOffset > 0 && n > splitOffset && buf[0] == 0x16.toByte()) {
                 output.write(buf, 0, splitOffset)
                 output.flush()
                 if (splitDelayMs > 0) Thread.sleep(splitDelayMs)
@@ -137,6 +139,6 @@ fun pipe(
     } catch (_: Exception) {
         // Connection closed or reset
     } finally {
-        runCatching { output.close() }
+        runCatching { targetSocket.shutdownOutput() }
     }
 }

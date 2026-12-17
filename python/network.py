@@ -104,7 +104,7 @@ async def pipe(
     writer: asyncio.StreamWriter,
     split_first_tls: bool = False,
     split_offset: int = 2,
-    split_delay: float = 0.002,
+    split_delay: float = 0.02,
 ) -> None:
     """Relay data from reader to writer.
 
@@ -120,12 +120,14 @@ async def pipe(
             if (
                 first_chunk
                 and split_first_tls
+                and split_offset > 0
                 and len(data) > split_offset
                 and data[0] == 0x16
             ):
                 writer.write(data[:split_offset])
                 await writer.drain()
-                await asyncio.sleep(split_delay)
+                if split_delay > 0:
+                    await asyncio.sleep(split_delay)
                 writer.write(data[split_offset:])
                 await writer.drain()
             else:
@@ -135,6 +137,11 @@ async def pipe(
     except (ConnectionResetError, BrokenPipeError, asyncio.CancelledError, OSError):
         pass
     finally:
+        try:
+            if writer.can_write_eof():
+                writer.write_eof()
+        except Exception:
+            pass
         try:
             writer.close()
         except Exception:

@@ -81,8 +81,8 @@ fun handleClient(
             val remoteIn = remote.getInputStream()
             val remoteOut = remote.getOutputStream()
 
-            val f1 = pool.submit { pipe(clientIn, remoteOut, true, splitOffset, splitDelayMs) }
-            val f2 = pool.submit { pipe(remoteIn, clientOut, false, 0, 0) }
+            val f1 = pool.submit { pipe(clientIn, remoteOut, remote, true, splitOffset, splitDelayMs) }
+            val f2 = pool.submit { pipe(remoteIn, clientOut, client, false, 0, 0) }
             f1.get()
             f2.get()
             return
@@ -111,8 +111,8 @@ fun handleClient(
         remoteOut.write(rebuilt.toByteArray(StandardCharsets.ISO_8859_1))
         remoteOut.flush()
 
-        val f1 = pool.submit { pipe(clientIn, remoteOut, false, 0, 0) }
-        val f2 = pool.submit { pipe(remote.getInputStream(), clientOut, false, 0, 0) }
+        val f1 = pool.submit { pipe(clientIn, remoteOut, remote, false, 0, 0) }
+        val f2 = pool.submit { pipe(remote.getInputStream(), clientOut, client, false, 0, 0) }
         f1.get()
         f2.get()
     } catch (_: Exception) {
